@@ -1309,6 +1309,7 @@ ok "reinstall identik tidak merusak backup rollback"
 new_case migrasi
 rm -rf "$HOME_DIR/nekorouter"
 mkdir -p "$HOME_DIR/9router-termux" "$HOME_DIR/.9router-termux"
+# shellcheck disable=SC2016
 printf '#!/bin/sh\n[ "$1" = stop ] && exit 0\nexit 1\n' > "$HOME_DIR/9router-termux/9router-termux"
 chmod +x "$HOME_DIR/9router-termux/9router-termux"
 printf '0.8.0\n' > "$HOME_DIR/9router-termux/VERSION"
