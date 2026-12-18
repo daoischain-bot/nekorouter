@@ -84,13 +84,6 @@ with a model name from the **Model** tab.
 
 Application data is stored in `~/.nekorouter/`.
 
-Upgrading from the old `9router-termux` name: run the install command
-above. The installer stops the old server through its own verified
-`stop` command, makes a safety backup of `~/.9router-termux`, then
-moves the data and install folder to the new names. Nothing is merged
-or deleted silently. If both old and new data exist, the installer
-refuses and asks you to move one manually.
-
 ## API Key Pools
 
 A custom provider can contain multiple API keys. NekoRouter supports:
