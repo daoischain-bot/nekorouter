@@ -1,0 +1,2 @@
+9070aec1a3c4adacfcde80238f4d3fdbee3fea4753c96521e2c0de54a434356a  nekorouter-arm64
+e9dd8507f4bf0c6f42458e41aea833ad0bd3f6127272335eee9bf4d58541ed67  VERSION

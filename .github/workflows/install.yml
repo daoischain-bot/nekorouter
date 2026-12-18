@@ -1,0 +1,46 @@
+name: install
+on:
+  push:
+    branches: [main]
+    paths:
+      - "install.sh"
+      - "scripts/test_install.sh"
+      - ".github/workflows/install.yml"
+      - ".github/workflows/build.yml"
+      # Kontrak shell<->Rust: lock/pidfile di cli.rs, health di main.rs.
+      # Perubahan kontrak wajib menjalankan regression test install.
+      - "src/cli.rs"
+      - "src/main.rs"
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: install-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  install:
+    runs-on: ubuntu-24.04
+    steps:
+      # actions/checkout v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Shellcheck install + test
+        run: shellcheck install.sh scripts/test_install.sh
+      - name: Regression test install trio, downgrade, pidfile, lock
+        run: bash scripts/test_install.sh
+      - name: install.sh tidak menyimpan hash mati
+        run: |
+          if grep -Eq 'SHA="[0-9a-f]{64}"' install.sh; then
+            echo "install.sh masih hash mati" >&2; exit 1
+          fi
+          grep -q 'SHA256SUMS.txt' install.sh
+          grep -q 'dist/VERSION\|BASE/VERSION\|/VERSION' install.sh
+          # Kontrak format sama Rust: start_time owner lock STRING JSON,
+          # semver exact tanpa prerelease/build di install + workflow.
+          grep -Fq '"start_time":"%s"' install.sh
+          grep -Fq 'v["start_time"].as_str()' src/cli.rs
+          grep -Fq '"start_time": st.start_time.to_string()' src/main.rs
+          if grep -Fq '(-[0-9A-Za-z-]' .github/workflows/build.yml \
+             || grep -Fq '(-[0-9A-Za-z-]' install.sh; then
+            echo "workflow build masih menerima prerelease/build" >&2; exit 1
+          fi
+          grep -Fq 'cancel-in-progress: false' .github/workflows/build.yml

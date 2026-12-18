@@ -1,0 +1,26 @@
+[package]
+name = "nekorouter"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "nekorouter"
+path = "src/main.rs"
+
+[dependencies]
+axum = "0.7"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "time", "signal", "sync"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots", "json", "stream", "gzip"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rusqlite = { version = "0.31", features = ["bundled"] }
+futures-util = "0.3"
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+chacha20poly1305 = "0.10"
+argon2 = "0.5"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true

@@ -1,0 +1,189 @@
+name: build
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "install.sh"
+      - "scripts/test_install.sh"
+      - ".github/workflows/install.yml"
+      - ".github/workflows/visual.yml"
+      - "dist/**"
+      - "*.md"
+  workflow_dispatch:
+permissions:
+  contents: read
+# Satu build pada satu waktu: commit trio dist (VERSION+SHA256SUMS+binary)
+# tidak boleh race dengan build lain. Build yang jalan tidak dibatalkan;
+# build berikutnya antre (cancel-in-progress: false).
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  test:
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    steps:
+      # actions/checkout v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      # dtolnay/rust-toolchain stable branch head, toolchain dipin eksak
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+        with:
+          toolchain: "1.100.1"
+      - run: cargo test --release --locked
+  build-termux:
+    # Satu-satunya job yang boleh push trio dist.
+    permissions:
+      contents: write
+    runs-on: ubuntu-24.04
+    needs: test
+    steps:
+      # actions/checkout v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      # dtolnay/rust-toolchain stable branch head, toolchain dipin eksak
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+        with:
+          toolchain: "1.100.1"
+          targets: aarch64-linux-android
+      - name: Setup Android NDK
+        # nttld/setup-ndk v1 (tag dereferenced ke commit)
+        uses: nttld/setup-ndk@ed92fe6cadad69be94a966a7ee3271275e62f779
+        with:
+          ndk-version: r26d
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk --version 4.1.2 --locked
+      - name: Build arm64 bionic
+        run: cargo ndk -t arm64-v8a --platform 24 build --release --locked
+      - name: Package trio VERSION+SHA256SUMS+binary
+        run: |
+          set -eu
+          version="$(awk '
+            /^\[package\]/ { in_pkg = 1; next }
+            /^\[/ { in_pkg = 0 }
+            in_pkg && /^version[[:space:]]*=/ {
+              gsub(/["[:space:]]/, "", $3); print $3; exit
+            }' Cargo.toml)"
+          # Semver exact X.Y.Z saja: prerelease/build ditolak, sama
+          # parse_semver_exact Rust dan valid_semver install.sh.
+          echo "$version" | grep -Eq '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+          mkdir -p dist
+          cp target/aarch64-linux-android/release/nekorouter dist/nekorouter-arm64
+          printf '%s\n' "$version" > dist/VERSION
+          # ELF64 aarch64 (e_machine 183) wajib sebelum trio di-commit.
+          python3 - <<'PYEOF'
+          with open("dist/nekorouter-arm64", "rb") as fh:
+              head = fh.read(64)
+          assert len(head) == 64 and head[:4] == b"\x7fELF", "bukan ELF"
+          assert head[4] == 2 and head[5] == 1, "bukan ELF64 little-endian"
+          assert int.from_bytes(head[18:20], "little") == 183, "bukan aarch64"
+          PYEOF
+          cd dist
+          sha256sum nekorouter-arm64 VERSION > SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+          ls -la
+          cat VERSION
+      # actions/upload-artifact v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: nekorouter-arm64
+          path: dist/
+      - name: Commit trio dist ke main (satu commit atomik)
+        if: github.event_name == 'push'
+        run: |
+          set -eu
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          source_sha="$(git rev-parse HEAD)"
+          cargo_version() {
+            # $1 = ref; versi [package] Cargo.toml pada ref itu.
+            git show "$1:Cargo.toml" | awk '
+              /^\[package\]/ { in_pkg = 1; next }
+              /^\[/ { in_pkg = 0 }
+              in_pkg && /^version[[:space:]]*=/ {
+                gsub(/["[:space:]]/, "", $3); print $3; exit
+              }'
+          }
+          verify_trio() {
+            # dist/VERSION wajib semver exact dan cocok Cargo.toml ref $1;
+            # hash trio wajib utuh.
+            _v="$(tr -d '[:space:]' < dist/VERSION)"
+            echo "$_v" | grep -Eq '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+            _cv="$(cargo_version "$1")"
+            if [ "$_v" != "$_cv" ]; then
+              echo "dist/VERSION $_v tidak cocok Cargo.toml $_cv pada $1" >&2
+              return 1
+            fi
+            (cd dist && sha256sum -c SHA256SUMS.txt)
+          }
+          verify_trio "$source_sha"
+          git add dist/nekorouter-arm64 dist/VERSION dist/SHA256SUMS.txt
+          # Commit hanya boleh berisi trio dist, tidak ada file lain.
+          _staged="$(git diff --cached --name-only)"
+          for _f in $_staged; do
+            case "$_f" in
+              dist/nekorouter-arm64|dist/VERSION|dist/SHA256SUMS.txt) ;;
+              *) echo "file di luar trio dist ikut staged: $_f" >&2; exit 1 ;;
+            esac
+          done
+          if git diff --cached --quiet; then
+            echo "dist tidak berubah"
+            exit 0
+          fi
+          git commit -m "build: update binary arm64 [skip ci]"
+          attempt=1
+          while [ "$attempt" -le 3 ]; do
+            if git push origin HEAD:main; then
+              exit 0
+            fi
+            echo "push ditolak, periksa main terbaru ($attempt/3)"
+            git fetch origin main
+            # Bila main maju dengan perubahan yang memengaruhi binary
+            # (source/Cargo/build workflow/dll), trio ini basi: gagal
+            # jelas, jangan rebase/push dist basi. Push berikutnya dari
+            # source baru yang akan membangun trio yang benar.
+            _changed="$(git diff --name-only "$source_sha" origin/main)"
+            for _f in $_changed; do
+              case "$_f" in
+                dist/nekorouter-arm64|dist/VERSION|dist/SHA256SUMS.txt|\
+                install.sh|scripts/test_install.sh|\
+                .github/workflows/install.yml|.github/workflows/visual.yml|\
+                *.md) ;;
+                *)
+                  echo "main maju dengan perubahan source/build: $_f" >&2
+                  echo "trio dist dari $source_sha basi dan tidak dipush; build dari main terbaru wajib jalan." >&2
+                  exit 1 ;;
+              esac
+            done
+            # Main hanya maju di trio dist / file yang tidak memengaruhi
+            # binary: rebase commit trio ini saja ke origin/main.
+            if ! git rebase origin/main; then
+              # Konflik hanya boleh trio dist; ambil trio hasil build ini.
+              _conflicts="$(git diff --name-only --diff-filter=U)"
+              for _f in $_conflicts; do
+                case "$_f" in
+                  dist/nekorouter-arm64|dist/VERSION|dist/SHA256SUMS.txt) ;;
+                  *)
+                    git rebase --abort || true
+                    echo "konflik rebase di luar trio dist: $_f" >&2
+                    exit 1 ;;
+                esac
+              done
+              git checkout --theirs -- \
+                dist/nekorouter-arm64 dist/VERSION dist/SHA256SUMS.txt
+              git add dist/nekorouter-arm64 dist/VERSION dist/SHA256SUMS.txt
+              GIT_EDITOR=true git rebase --continue
+            fi
+            # Sesudah rebase: diff terhadap origin/main hanya trio, dan
+            # VERSION tetap cocok Cargo.toml commit tujuan.
+            _diff="$(git diff --name-only origin/main HEAD)"
+            for _f in $_diff; do
+              case "$_f" in
+                dist/nekorouter-arm64|dist/VERSION|dist/SHA256SUMS.txt) ;;
+                *) echo "diff sesudah rebase di luar trio dist: $_f" >&2; exit 1 ;;
+              esac
+            done
+            verify_trio origin/main
+            attempt=$((attempt + 1))
+          done
+          echo "push dist gagal sesudah 3 percobaan" >&2
+          exit 1
